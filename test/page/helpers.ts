@@ -1,6 +1,6 @@
 import { deflateRawSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect } from "vitest";
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Route } from "playwright";
 import { PAGE_CSP, PAGE_HTML } from "../../src/page.generated.ts";
 
 // Requests are answered before they reach the network, with the same headers
@@ -17,6 +17,9 @@ export function plainLinkFor(list: Record<string, unknown>): string {
 }
 
 export const ID_URL = /\/l\/[A-Za-z0-9_-]{12}$/;
+
+const fulfillPage = (route: Route) =>
+	route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "content-security-policy": PAGE_CSP }, body: PAGE_HTML });
 
 export interface Session {
 	context: BrowserContext;
@@ -35,6 +38,12 @@ export function useBrowser() {
 
 	beforeAll(async () => {
 		browser = await chromium.launch();
+		// Pay the first-use cost (renderer spawn, first page load) here, under hookTimeout,
+		// so the first test's own time budget doesn't absorb it.
+		const warm = await browser.newContext();
+		await warm.route(`${ORIGIN}/**`, fulfillPage);
+		await (await warm.newPage()).goto(`${ORIGIN}/l/`);
+		await warm.close();
 	});
 
 	afterAll(async () => {
@@ -55,9 +64,7 @@ export function useBrowser() {
 		const context = await browser.newContext({ viewport: { width: 800, height: 900 }, reducedMotion: "reduce", ...options });
 		contexts.push(context);
 		await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: ORIGIN });
-		await context.route(`${ORIGIN}/**`, (route) =>
-			route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "content-security-policy": PAGE_CSP }, body: PAGE_HTML }),
-		);
+		await context.route(`${ORIGIN}/**`, fulfillPage);
 		return {
 			context,
 			async open(url) {
