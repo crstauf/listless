@@ -36,14 +36,28 @@ export function useBrowser() {
 	const errors: string[] = [];
 	const dialogs: string[] = [];
 
+	// Options are for the browser context: a colour scheme, a touch screen, a viewport.
+	// Animations are off unless a test asks for them with reducedMotion: "no-preference":
+	// Playwright waits for a moving element to settle before it clicks, which would
+	// make every test's timing depend on where an animation happens to be.
+	async function newContext(options: BrowserContextOptions = {}): Promise<BrowserContext> {
+		const context = await browser.newContext({ viewport: { width: 800, height: 900 }, reducedMotion: "reduce", ...options });
+		await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: ORIGIN });
+		await context.route(`${ORIGIN}/**`, fulfillPage);
+		return context;
+	}
+
 	beforeAll(async () => {
 		browser = await chromium.launch();
-		// Pay the first-use cost (renderer spawn, first page load) here, under hookTimeout,
-		// so the first test's own time budget doesn't absorb it.
-		const warm = await browser.newContext();
-		await warm.route(`${ORIGIN}/**`, fulfillPage);
-		await (await warm.newPage()).goto(`${ORIGIN}/l/`);
-		await warm.close();
+		// Pay the first-use cost (renderer spawn, a sized and permissioned context, the
+		// first page load) here, under hookTimeout, so the first test's own time budget
+		// doesn't absorb it. Runs once per test file, as each file launches its own Chromium.
+		const warm = await newContext();
+		try {
+			await (await warm.newPage()).goto(plainLinkFor({ title: "Warm-up", tasks: ["One"] }));
+		} finally {
+			await warm.close();
+		}
 	});
 
 	afterAll(async () => {
@@ -56,15 +70,9 @@ export function useBrowser() {
 		expect(dialogs.splice(0)).toEqual([]);
 	});
 
-	// Options are for the browser context: a colour scheme, a touch screen, a viewport.
-	// Animations are off unless a test asks for them with reducedMotion: "no-preference":
-	// Playwright waits for a moving element to settle before it clicks, which would
-	// make every test's timing depend on where an animation happens to be.
 	return async function session(options: BrowserContextOptions = {}): Promise<Session> {
-		const context = await browser.newContext({ viewport: { width: 800, height: 900 }, reducedMotion: "reduce", ...options });
+		const context = await newContext(options);
 		contexts.push(context);
-		await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: ORIGIN });
-		await context.route(`${ORIGIN}/**`, fulfillPage);
 		return {
 			context,
 			async open(url) {
